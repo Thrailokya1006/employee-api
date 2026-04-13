@@ -58,6 +58,20 @@ func ConnectDB() {
 	if err != nil {
 		log.Fatalf("create update trigger: %v", err)
 	}
+
+	userQuery := `
+	CREATE TABLE IF NOT EXISTS users (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		username TEXT NOT NULL UNIQUE,
+		password_hash TEXT NOT NULL,
+		role TEXT NOT NULL CHECK (role IN ('admin', 'viewer'))
+	);
+	`
+
+	_, err = DB.Exec(userQuery)
+	if err != nil {
+		log.Fatalf("create users table: %v", err)
+	}
 }
 
 func getEnv(key, fallback string) string {

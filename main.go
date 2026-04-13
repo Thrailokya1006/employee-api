@@ -12,6 +12,7 @@ import (
 
 func main() {
 	database.ConnectDB()
+	database.SeedDefaultUsers()
 
 	port := os.Getenv("PORT")
 	if port == "" {

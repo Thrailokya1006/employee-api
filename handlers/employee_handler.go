@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"employee-api/database"
 	"employee-api/models"
+	"employee-api/repositories"
 )
 
 type errorResponse struct {
@@ -18,7 +18,15 @@ type errorResponse struct {
 	Details map[string]string `json:"details,omitempty"`
 }
 
-func CreateEmployee(w http.ResponseWriter, r *http.Request) {
+type EmployeeHandler struct {
+	repository repositories.EmployeeRepository
+}
+
+func NewEmployeeHandler(repository repositories.EmployeeRepository) *EmployeeHandler {
+	return &EmployeeHandler{repository: repository}
+}
+
+func (h *EmployeeHandler) CreateEmployee(w http.ResponseWriter, r *http.Request) {
 	var input models.EmployeeRequest
 	if err := decodeJSON(r, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
@@ -34,78 +42,33 @@ func CreateEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := database.DB.Exec(
-		`INSERT INTO employees (name, email, position, salary) VALUES (?, ?, ?, ?)`,
-		input.Name,
-		input.Email,
-		input.Position,
-		input.Salary,
-	)
+	employee, err := h.repository.Create(input)
 	if err != nil {
 		handleDatabaseError(w, err)
-		return
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to fetch created employee id"})
-		return
-	}
-
-	employee, err := getEmployeeByID(id)
-	if err != nil {
-		handleLookupError(w, err)
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, employee)
 }
 
-func ListEmployees(w http.ResponseWriter, r *http.Request) {
-	rows, err := database.DB.Query(
-		`SELECT id, name, email, position, salary, created_at, updated_at FROM employees ORDER BY id ASC`,
-	)
+func (h *EmployeeHandler) ListEmployees(w http.ResponseWriter, r *http.Request) {
+	employees, err := h.repository.List()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to fetch employees"})
-		return
-	}
-	defer rows.Close()
-
-	employees := make([]models.Employee, 0)
-	for rows.Next() {
-		var employee models.Employee
-		if err := rows.Scan(
-			&employee.ID,
-			&employee.Name,
-			&employee.Email,
-			&employee.Position,
-			&employee.Salary,
-			&employee.CreatedAt,
-			&employee.UpdatedAt,
-		); err != nil {
-			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to parse employees"})
-			return
-		}
-
-		employees = append(employees, employee)
-	}
-
-	if err := rows.Err(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed while reading employees"})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, employees)
 }
 
-func GetEmployee(w http.ResponseWriter, r *http.Request) {
+func (h *EmployeeHandler) GetEmployee(w http.ResponseWriter, r *http.Request) {
 	id, err := employeeIDFromRequest(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
 
-	employee, err := getEmployeeByID(id)
+	employee, err := h.repository.GetByID(id)
 	if err != nil {
 		handleLookupError(w, err)
 		return
@@ -114,7 +77,7 @@ func GetEmployee(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, employee)
 }
 
-func UpdateEmployee(w http.ResponseWriter, r *http.Request) {
+func (h *EmployeeHandler) UpdateEmployee(w http.ResponseWriter, r *http.Request) {
 	id, err := employeeIDFromRequest(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
@@ -136,82 +99,38 @@ func UpdateEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := database.DB.Exec(
-		`UPDATE employees SET name = ?, email = ?, position = ?, salary = ? WHERE id = ?`,
-		input.Name,
-		input.Email,
-		input.Position,
-		input.Salary,
-		id,
-	)
+	employee, err := h.repository.Update(id, input)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "employee not found"})
+			return
+		}
+
 		handleDatabaseError(w, err)
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to verify updated employee"})
-		return
-	}
-
-	if rowsAffected == 0 {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "employee not found"})
-		return
-	}
-
-	employee, err := getEmployeeByID(id)
-	if err != nil {
-		handleLookupError(w, err)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, employee)
 }
 
-func DeleteEmployee(w http.ResponseWriter, r *http.Request) {
+func (h *EmployeeHandler) DeleteEmployee(w http.ResponseWriter, r *http.Request) {
 	id, err := employeeIDFromRequest(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
 
-	result, err := database.DB.Exec(`DELETE FROM employees WHERE id = ?`, id)
-	if err != nil {
+	if err := h.repository.Delete(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "employee not found"})
+			return
+		}
+
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete employee"})
 		return
 	}
 
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to verify deleted employee"})
-		return
-	}
-
-	if rowsAffected == 0 {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "employee not found"})
-		return
-	}
-
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func getEmployeeByID(id int64) (models.Employee, error) {
-	var employee models.Employee
-	err := database.DB.QueryRow(
-		`SELECT id, name, email, position, salary, created_at, updated_at FROM employees WHERE id = ?`,
-		id,
-	).Scan(
-		&employee.ID,
-		&employee.Name,
-		&employee.Email,
-		&employee.Position,
-		&employee.Salary,
-		&employee.CreatedAt,
-		&employee.UpdatedAt,
-	)
-
-	return employee, err
 }
 
 func employeeIDFromRequest(r *http.Request) (int64, error) {
